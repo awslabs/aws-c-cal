@@ -82,6 +82,34 @@ static size_t s_signature_length(const struct aws_ecc_key_pair *key_pair) {
     return ECDSA_size(libcrypto_key_pair->ec_key);
 }
 
+/*
+ * Writes big_num into a new buffer of exactly size bytes, left-padded with zeros. BN_bn2bin writes the minimal
+ * encoding, which drops leading zero bytes (about 1 value in 256), but key components must always be the curve's
+ * coordinate size: that is what the Apple and Windows backends return and what the export formats require.
+ * BN_bn2binpad would do this but is not available in OpenSSL 1.0.2.
+ */
+static int s_bn_to_padded_buf(
+    struct aws_allocator *allocator,
+    const BIGNUM *big_num,
+    size_t size,
+    struct aws_byte_buf *out) {
+
+    size_t num_bytes = (size_t)BN_num_bytes(big_num);
+    if (num_bytes > size) {
+        return aws_raise_error(AWS_ERROR_INVALID_STATE);
+    }
+
+    if (aws_byte_buf_init(out, allocator, size)) {
+        return AWS_OP_ERR;
+    }
+
+    aws_byte_buf_write_u8_n(out, 0x00, size - num_bytes);
+    BN_bn2bin(big_num, out->buffer + out->len);
+    out->len = size;
+
+    return AWS_OP_SUCCESS;
+}
+
 static int s_fill_in_public_key_info(
     struct libcrypto_ecc_key *libcrypto_key_pair,
     const EC_GROUP *group,
@@ -96,22 +124,16 @@ static int s_fill_in_public_key_info(
         goto clean_up;
     }
 
-    size_t x_coor_size = BN_num_bytes(big_num_x);
-    size_t y_coor_size = BN_num_bytes(big_num_y);
+    struct aws_allocator *allocator = libcrypto_key_pair->key_pair.allocator;
+    size_t coord_size = aws_ecc_key_coordinate_byte_size_from_curve_name(libcrypto_key_pair->key_pair.curve_name);
 
-    if (aws_byte_buf_init(&libcrypto_key_pair->key_pair.pub_x, libcrypto_key_pair->key_pair.allocator, x_coor_size)) {
+    if (s_bn_to_padded_buf(allocator, big_num_x, coord_size, &libcrypto_key_pair->key_pair.pub_x)) {
         goto clean_up;
     }
 
-    if (aws_byte_buf_init(&libcrypto_key_pair->key_pair.pub_y, libcrypto_key_pair->key_pair.allocator, y_coor_size)) {
+    if (s_bn_to_padded_buf(allocator, big_num_y, coord_size, &libcrypto_key_pair->key_pair.pub_y)) {
         goto clean_up;
     }
-
-    BN_bn2bin(big_num_x, libcrypto_key_pair->key_pair.pub_x.buffer);
-    BN_bn2bin(big_num_y, libcrypto_key_pair->key_pair.pub_y.buffer);
-
-    libcrypto_key_pair->key_pair.pub_x.len = x_coor_size;
-    libcrypto_key_pair->key_pair.pub_y.len = y_coor_size;
 
     ret_val = AWS_OP_SUCCESS;
 
@@ -211,13 +233,10 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_generate_random_impl(
     const EC_GROUP *group = EC_KEY_get0_group(key_impl->ec_key);
 
     const BIGNUM *private_key_num = EC_KEY_get0_private_key(key_impl->ec_key);
-    size_t priv_key_size = BN_num_bytes(private_key_num);
-    if (aws_byte_buf_init(&key_impl->key_pair.priv_d, allocator, priv_key_size)) {
+    size_t priv_key_size = aws_ecc_key_coordinate_byte_size_from_curve_name(curve_name);
+    if (s_bn_to_padded_buf(allocator, private_key_num, priv_key_size, &key_impl->key_pair.priv_d)) {
         goto error;
     }
-
-    BN_bn2bin(private_key_num, key_impl->key_pair.priv_d.buffer);
-    key_impl->key_pair.priv_d.len = priv_key_size;
 
     if (!s_fill_in_public_key_info(key_impl, group, pub_key_point)) {
         return &key_impl->key_pair;
@@ -327,9 +346,12 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     struct aws_byte_cursor pub_x;
     struct aws_byte_cursor pub_y;
     struct aws_byte_cursor priv_d;
+    uint8_t priv_d_storage_array[AWS_CAL_ECC_MAX_COORDINATE_SIZE];
+    struct aws_byte_buf priv_d_storage =
+        aws_byte_buf_from_empty_array(priv_d_storage_array, sizeof(priv_d_storage_array));
 
     enum aws_ecc_curve_name curve_name;
-    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name)) {
+    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name, &priv_d_storage)) {
         goto error;
     }
 
@@ -385,10 +407,12 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     }
 
     aws_der_decoder_destroy(decoder);
+    aws_byte_buf_secure_zero(&priv_d_storage);
     return key;
 
 error:
     aws_der_decoder_destroy(decoder);
+    aws_byte_buf_secure_zero(&priv_d_storage);
     s_key_pair_destroy(key);
 
     return NULL;

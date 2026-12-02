@@ -438,6 +438,9 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     struct aws_allocator *allocator,
     const struct aws_byte_cursor *encoded_keys) {
     struct aws_der_decoder *decoder = aws_der_decoder_new(allocator, *encoded_keys);
+    uint8_t priv_d_storage_array[AWS_CAL_ECC_MAX_COORDINATE_SIZE];
+    struct aws_byte_buf priv_d_storage =
+        aws_byte_buf_from_empty_array(priv_d_storage_array, sizeof(priv_d_storage_array));
 
     /* we could have private key or a public key, or a full pair. */
     struct aws_byte_cursor pub_x;
@@ -448,18 +451,20 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     AWS_ZERO_STRUCT(priv_d);
 
     enum aws_ecc_curve_name curve_name;
-    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name)) {
+    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name, &priv_d_storage)) {
         goto error;
     }
 
     /* now that we have the buffers, we can just use the normal code path. */
     struct aws_ecc_key_pair *key_pair = s_alloc_pair_and_init_buffers(allocator, curve_name, pub_x, pub_y, priv_d);
     aws_der_decoder_destroy(decoder);
+    aws_byte_buf_secure_zero(&priv_d_storage);
 
     return key_pair;
 error:
     if (decoder) {
         aws_der_decoder_destroy(decoder);
     }
+    aws_byte_buf_secure_zero(&priv_d_storage);
     return NULL;
 }

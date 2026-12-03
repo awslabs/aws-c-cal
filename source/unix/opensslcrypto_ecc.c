@@ -83,12 +83,14 @@ static size_t s_signature_length(const struct aws_ecc_key_pair *key_pair) {
 }
 
 /*
- * Writes big_num into a new buffer of exactly size bytes, left-padded with zeros. BN_bn2bin writes the minimal
+ * Initializes out with big_num written as exactly size bytes, left-padded with zeros. BN_bn2bin writes the minimal
  * encoding, which drops leading zero bytes (about 1 value in 256), but key components must always be the curve's
- * coordinate size: that is what the Apple and Windows backends return and what the export formats require.
- * BN_bn2binpad would do this but is not available in OpenSSL 1.0.2.
+ * coordinate size. The formats require it: RFC 5915 (and SEC 1 section C.4) encodes the private key d as an octet
+ * string of fixed length ceiling(log2(n)/8), SEC 1 section 2.3.3 encodes each public coordinate at the field size, and
+ * RFC 7518 section 6.2.1.2 requires JWK "x" and "y" to be full size. The Apple and Windows backends already return
+ * full-size components. BN_bn2binpad would do this but is not available in OpenSSL 1.0.2.
  */
-static int s_bn_to_padded_buf(
+static int s_init_buf_from_padded_bn(
     struct aws_allocator *allocator,
     const BIGNUM *big_num,
     size_t size,
@@ -127,11 +129,11 @@ static int s_fill_in_public_key_info(
     struct aws_allocator *allocator = libcrypto_key_pair->key_pair.allocator;
     size_t coord_size = aws_ecc_key_coordinate_byte_size_from_curve_name(libcrypto_key_pair->key_pair.curve_name);
 
-    if (s_bn_to_padded_buf(allocator, big_num_x, coord_size, &libcrypto_key_pair->key_pair.pub_x)) {
+    if (s_init_buf_from_padded_bn(allocator, big_num_x, coord_size, &libcrypto_key_pair->key_pair.pub_x)) {
         goto clean_up;
     }
 
-    if (s_bn_to_padded_buf(allocator, big_num_y, coord_size, &libcrypto_key_pair->key_pair.pub_y)) {
+    if (s_init_buf_from_padded_bn(allocator, big_num_y, coord_size, &libcrypto_key_pair->key_pair.pub_y)) {
         goto clean_up;
     }
 
@@ -234,7 +236,7 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_generate_random_impl(
 
     const BIGNUM *private_key_num = EC_KEY_get0_private_key(key_impl->ec_key);
     size_t priv_key_size = aws_ecc_key_coordinate_byte_size_from_curve_name(curve_name);
-    if (s_bn_to_padded_buf(allocator, private_key_num, priv_key_size, &key_impl->key_pair.priv_d)) {
+    if (s_init_buf_from_padded_bn(allocator, private_key_num, priv_key_size, &key_impl->key_pair.priv_d)) {
         goto error;
     }
 

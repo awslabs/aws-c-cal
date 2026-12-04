@@ -507,7 +507,10 @@ static const unsigned char INTEGRITY_VALUE = 0xA6;
 static int s_key_wrap_finalize_encryption(struct aws_symmetric_cipher *cipher, struct aws_byte_buf *out) {
     struct openssl_aes_cipher *openssl_cipher = cipher->impl;
 
-    if (openssl_cipher->working_buffer.len < MIN_CEK_LENGTH_BYTES) {
+    /* RFC 3394 wraps whole 64-bit blocks. The loop below only processes len / 8 blocks, so any trailing partial
+     * block would be copied to the output without being encrypted. */
+    if (openssl_cipher->working_buffer.len < MIN_CEK_LENGTH_BYTES ||
+        openssl_cipher->working_buffer.len % KEYWRAP_BLOCK_SIZE != 0) {
         cipher->state = AWS_SYMMETRIC_CIPHER_ERROR;
         return aws_raise_error(AWS_ERROR_INVALID_STATE);
     }
@@ -575,7 +578,10 @@ static int s_key_wrap_finalize_encryption(struct aws_symmetric_cipher *cipher, s
 static int s_key_wrap_finalize_decryption(struct aws_symmetric_cipher *cipher, struct aws_byte_buf *out) {
     struct openssl_aes_cipher *openssl_cipher = cipher->impl;
 
-    if (openssl_cipher->working_buffer.len < MIN_CEK_LENGTH_BYTES + KEYWRAP_BLOCK_SIZE) {
+    /* RFC 3394 unwraps whole 64-bit blocks. The loop below only processes (len - 8) / 8 blocks, so any extra bytes
+     * would be copied to the output without being unwrapped or covered by the integrity check. */
+    if (openssl_cipher->working_buffer.len < MIN_CEK_LENGTH_BYTES + KEYWRAP_BLOCK_SIZE ||
+        openssl_cipher->working_buffer.len % KEYWRAP_BLOCK_SIZE != 0) {
         cipher->state = AWS_SYMMETRIC_CIPHER_ERROR;
         return aws_raise_error(AWS_ERROR_INVALID_STATE);
     }

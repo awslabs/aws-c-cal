@@ -1235,6 +1235,58 @@ static int s_test_aes_keywrap_RFC3394_256BitKey256CekTestVector(struct aws_alloc
 
 AWS_TEST_CASE(aes_keywrap_RFC3394_256BitKey256CekTestVector, s_test_aes_keywrap_RFC3394_256BitKey256CekTestVector);
 
+/*
+ * RFC 3394 wraps and unwraps whole 64-bit blocks. Input whose length isn't a multiple of 8 bytes must be rejected:
+ * otherwise the bytes past the last whole block are copied to the output without being wrapped or authenticated.
+ */
+static int s_test_aes_keywrap_rejects_partial_block(struct aws_allocator *allocator, void *ctx) {
+    (void)ctx;
+    aws_cal_library_test_init(allocator);
+
+    uint8_t key[] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    };
+    struct aws_byte_cursor key_cur = aws_byte_cursor_from_array(key, sizeof(key));
+
+    /* Wrap: 32 bytes of key data plus 1 extra byte. */
+    uint8_t plaintext[33] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa,
+                             0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+                             0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x42};
+
+    struct aws_symmetric_cipher *cipher = aws_aes_keywrap_256_new(allocator, &key_cur);
+    ASSERT_NOT_NULL(cipher);
+
+    struct aws_byte_buf output_buf;
+    ASSERT_SUCCESS(aws_byte_buf_init(&output_buf, allocator, sizeof(plaintext) + 8));
+    ASSERT_SUCCESS(
+        aws_symmetric_cipher_encrypt(cipher, aws_byte_cursor_from_array(plaintext, sizeof(plaintext)), &output_buf));
+    ASSERT_FAILS(aws_symmetric_cipher_finalize_encryption(cipher, &output_buf));
+    ASSERT_UINT_EQUALS(0, output_buf.len);
+    aws_byte_buf_clean_up(&output_buf);
+
+    /* Unwrap: the RFC 3394 4.6 wrapped key with 1 byte inserted after the integrity block. */
+    uint8_t wrapped[41] = {0x28, 0xC9, 0xF4, 0x04, 0xC4, 0xB8, 0x10, 0xF4, 0x55, 0xCB, 0xCC, 0xB3, 0x5C, 0xFB,
+                           0x87, 0xF8, 0x26, 0x3F, 0x57, 0x86, 0xE2, 0xD8, 0x0E, 0xD3, 0x26, 0xCB, 0xC7, 0xF0,
+                           0xE7, 0x1A, 0x99, 0xF4, 0x3B, 0xFB, 0x98, 0x8B, 0x9B, 0x7A, 0x02, 0xDD, 0x21};
+
+    ASSERT_SUCCESS(aws_symmetric_cipher_reset(cipher));
+    struct aws_byte_buf decrypted_buf;
+    ASSERT_SUCCESS(aws_byte_buf_init(&decrypted_buf, allocator, sizeof(wrapped)));
+    ASSERT_SUCCESS(
+        aws_symmetric_cipher_decrypt(cipher, aws_byte_cursor_from_array(wrapped, sizeof(wrapped)), &decrypted_buf));
+    ASSERT_FAILS(aws_symmetric_cipher_finalize_decryption(cipher, &decrypted_buf));
+    ASSERT_UINT_EQUALS(0, decrypted_buf.len);
+
+    aws_symmetric_cipher_destroy(cipher);
+    aws_byte_buf_clean_up(&decrypted_buf);
+    aws_cal_library_clean_up();
+
+    return AWS_OP_SUCCESS;
+}
+
+AWS_TEST_CASE(aes_keywrap_rejects_partial_block, s_test_aes_keywrap_rejects_partial_block);
+
 static int s_test_Rfc3394_256BitKey_TestIntegrityCheckFailed(struct aws_allocator *allocator, void *ctx) {
     (void)ctx;
     aws_cal_library_test_init(allocator);

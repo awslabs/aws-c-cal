@@ -374,7 +374,8 @@ static int s_der_decoder_load_ecc_private_key_pair_from_sec1(
     size_t key_coordinate_size = aws_ecc_key_coordinate_byte_size_from_curve_name(curve_name);
     size_t public_key_blob_size = key_coordinate_size * 2 + 1;
 
-    if (private_key_cur.len != key_coordinate_size ||
+    /* A short private key is accepted here and padded in aws_der_decoder_load_ecc_key_pair(). */
+    if (private_key_cur.len == 0 || private_key_cur.len > key_coordinate_size ||
         (public_key_cur.len != 0 && public_key_cur.len != public_key_blob_size)) {
         return aws_raise_error(AWS_ERROR_CAL_MALFORMED_ASN1_ENCOUNTERED);
     }
@@ -525,7 +526,8 @@ static int s_der_decoder_load_ecc_private_key_pair_from_pkcs8(
     size_t key_coordinate_size = aws_ecc_key_coordinate_byte_size_from_curve_name(curve_name);
     size_t public_key_blob_size = key_coordinate_size * 2 + 1;
 
-    if (private_key_cur.len != key_coordinate_size ||
+    /* A short private key is accepted here and padded in aws_der_decoder_load_ecc_key_pair(). */
+    if (private_key_cur.len == 0 || private_key_cur.len > key_coordinate_size ||
         (public_key_cur.len != 0 && public_key_cur.len != public_key_blob_size)) {
         return aws_raise_error(AWS_ERROR_CAL_MALFORMED_ASN1_ENCOUNTERED);
     }
@@ -616,18 +618,48 @@ static int s_der_decoder_load_ecc_public_key_pair_from_asn1(
     return AWS_OP_SUCCESS;
 }
 
+/*
+ * RFC 5915 requires privateKey to be exactly the curve's coordinate size, but the libcrypto backend used to
+ * export it without its leading zero bytes (about 1 key in 256 for P-256). Accept those keys by restoring the
+ * zeros. This doesn't change the scalar, so it accepts no key that the full-length encoding wouldn't.
+ */
+static int s_pad_private_key(
+    struct aws_byte_cursor *private_d,
+    enum aws_ecc_curve_name curve_name,
+    struct aws_byte_buf *private_d_storage) {
+
+    size_t key_coordinate_size = aws_ecc_key_coordinate_byte_size_from_curve_name(curve_name);
+    if (private_d->ptr == NULL || private_d->len == key_coordinate_size) {
+        return AWS_OP_SUCCESS;
+    }
+
+    if (private_d->len == 0 || private_d->len > key_coordinate_size ||
+        private_d_storage->capacity < key_coordinate_size) {
+        return aws_raise_error(AWS_ERROR_CAL_MALFORMED_ASN1_ENCOUNTERED);
+    }
+
+    aws_byte_buf_secure_zero(private_d_storage);
+    aws_byte_buf_write_u8_n(private_d_storage, 0x00, key_coordinate_size - private_d->len);
+    aws_byte_buf_write_from_whole_cursor(private_d_storage, *private_d);
+    *private_d = aws_byte_cursor_from_buf(private_d_storage);
+
+    return AWS_OP_SUCCESS;
+}
+
 int aws_der_decoder_load_ecc_key_pair(
     struct aws_der_decoder *decoder,
     struct aws_byte_cursor *out_public_x_coord,
     struct aws_byte_cursor *out_public_y_coord,
     struct aws_byte_cursor *out_private_d,
-    enum aws_ecc_curve_name *out_curve_name) {
+    enum aws_ecc_curve_name *out_curve_name,
+    struct aws_byte_buf *private_d_storage) {
 
     AWS_ERROR_PRECONDITION(decoder);
     AWS_ERROR_PRECONDITION(out_public_x_coord);
     AWS_ERROR_PRECONDITION(out_public_y_coord);
     AWS_ERROR_PRECONDITION(out_private_d);
     AWS_ERROR_PRECONDITION(out_curve_name);
+    AWS_ERROR_PRECONDITION(private_d_storage);
 
     /**
      * Since this is a generic api to parse from asn1, we can encounter several key structures.
@@ -643,13 +675,13 @@ int aws_der_decoder_load_ecc_key_pair(
 
     if (s_der_decoder_load_ecc_private_key_pair_from_pkcs8(
             decoder, out_public_x_coord, out_public_y_coord, out_private_d, out_curve_name) == AWS_OP_SUCCESS) {
-        return AWS_OP_SUCCESS;
+        return s_pad_private_key(out_private_d, *out_curve_name, private_d_storage);
     }
 
     aws_der_decoder_reset(decoder);
     if (s_der_decoder_load_ecc_private_key_pair_from_sec1(
             decoder, out_public_x_coord, out_public_y_coord, out_private_d, out_curve_name) == AWS_OP_SUCCESS) {
-        return AWS_OP_SUCCESS;
+        return s_pad_private_key(out_private_d, *out_curve_name, private_d_storage);
     }
 
     return aws_raise_error(AWS_ERROR_CAL_UNSUPPORTED_KEY_FORMAT);

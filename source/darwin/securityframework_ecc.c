@@ -520,6 +520,9 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     struct aws_der_decoder *decoder = aws_der_decoder_new(allocator, *encoded_keys);
     CFMutableDictionaryRef key_attributes = NULL;
     CFDataRef key_data = NULL;
+    uint8_t priv_d_storage_array[AWS_CAL_ECC_MAX_COORDINATE_SIZE];
+    struct aws_byte_buf priv_d_storage =
+        aws_byte_buf_from_empty_array(priv_d_storage_array, sizeof(priv_d_storage_array));
 
     if (!decoder) {
         return NULL;
@@ -534,7 +537,7 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     AWS_ZERO_STRUCT(priv_d);
     enum aws_ecc_curve_name curve_name;
 
-    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name)) {
+    if (aws_der_decoder_load_ecc_key_pair(decoder, &pub_x, &pub_y, &priv_d, &curve_name, &priv_d_storage)) {
         goto error;
     }
 
@@ -597,6 +600,7 @@ struct aws_ecc_key_pair *aws_ecc_key_pair_new_from_asn1_impl(
     CFRelease(key_attributes);
     CFRelease(key_data);
     aws_der_decoder_destroy(decoder);
+    aws_byte_buf_secure_zero(&priv_d_storage);
 
     return key_pair;
 
@@ -604,6 +608,7 @@ error:
     if (decoder) {
         aws_der_decoder_destroy(decoder);
     }
+    aws_byte_buf_secure_zero(&priv_d_storage);
 
     if (key_attributes) {
         CFRelease(key_attributes);

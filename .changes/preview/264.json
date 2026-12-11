@@ -1,0 +1,5 @@
+{
+  "pr": 264,
+  "type": "fix",
+  "summary": "On the libcrypto backend, ECC key components are always full size, so exported keys read back, private keys round-trip, and `aws_ecc_key_pair_get_private_key()` and `aws_ecc_key_pair_get_public_key()` return full-size buffers as on Apple and Windows; keys exported by earlier versions still import. AES-256 key wrap and unwrap reject input that is not a whole number of 8-byte blocks."
+}
